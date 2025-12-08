@@ -1,3 +1,4 @@
+
 % =========================================================================
 % SOFC ANODE 1D TRANSIENT SIMULATION
 % DISCLAIMER: On line 522, the "length of the control volume" params.cv_length is wonky and
@@ -23,8 +24,7 @@ x_inlet = [0.5932, 0.2226, 0.1095, 0.0662, 0.00846]';
 % Electrolyzer
 %x_inlet = [0.41, 0.04, 0.32, 0.22, 0.01]'; % Electrolyzer init
 
-%% Other parameters
-current_ramp = 2900; % say run at 3000 A/m^2
+params.i = 3000; % say run at 3000 A/m^2
 
 params.species = {'H_2', 'H_2O', 'CO_2', 'CO', 'CH_4'};
 params.MM = [2.016, 18.015, 44.009, 28.009, 16.043]';
@@ -35,8 +35,8 @@ params.p_inlet = 101325; % [Pa]
 
 % --- Physical Constants & Properties
 params.A = 80e-4; % [m^2] Electrode active area
-params.w = sqrt(params.A); % [m] Width of fuel channel or entire electrode
-params.cv_length = sqrt(params.A); % length of control volume is wonky
+params.w = 15 * sqrt(params.A); % [m] Width of fuel channel or entire electrode
+params.cv_length = sqrt(params.A) / 15; % length of control volume is wonky
 
 params.R = 8.314; % [J/mol-K]
 params.F = 96485.33; % [C/mol]
@@ -73,6 +73,57 @@ params.nu_WGS = [1, -1, 1, -1, 0]';      % H2O + CO <=> H2 + CO2
 params.nu_SMR = [3, -1, 0, 1, -1]';     % CH4 + H2O -> 3H2 + CO
 params.nu_el  = [-1, 1, 0, 0, 0]';      % H2 + O^2- -> H2O
 
+% Electrochemistry parameters
+params.E_el_act = 1150; % K
+params.E_ion_act = 9923.07; % K
+params.A_el = 9.50e7; % [S-K/m]
+params.A_ion = 216.43e2; % S/m
+
+params.sigma_el = params.A_el/params.T * exp(-params.E_el_act/params.T);
+params.sigma_ion = params.A_ion/params.T * exp(-params.E_ion_act/params.T);
+params.sigma_el_eff = params.sigma_el * 1.5^(1.5);
+params.sigma_ion_eff = params.sigma_ion * 1.5^(1.5);
+
+params.i_0 = 23.8; % DUMMY VALUE FOR i_0
+params.beta = 0.5;
+params.n_t = 2; % 2e^- reactions
+
+% TPB parameters
+%% Chen et al., for binary mixtures only (focus on page 242)
+
+r_ed = 240e-6; % [m] Ni particle radius
+r_el = 10e-6; % [m] YSZ particle radius
+
+theta = deg2rad(15); % [degree] Contact angle, from pg. F1252 of Rahmanipour et al.
+r_c = min(r_ed,r_el)/2*sin(theta); % [m] Neck radius
+l_ed_el = 2*pi*r_c; % [m] Contact perimeter
+
+Z_ed_ed = 1.764; % Coordination number between electrodes
+Z_el_el = Z_ed_ed; % Same as above but for electrolytes
+
+
+
+P_el = (1-((3.764-Z_el_el)/2)^2.5)^0.4; % Probability that electrolyte particles belong to an A-cluster
+
+P_ed = 1-P_el;  % Probability of above, but of electrodes
+%r_g = 2*phi_g/A_s_g_V;
+
+psi_ed = 0.5; % Look at page 242, after eq (5)
+psi_el = psi_ed;
+
+xi_ed = (psi_ed/r_ed^3)/(psi_el/r_el^3);
+xi_el = (psi_el/r_el^3)/(psi_ed/r_ed^3);
+
+n_ed_V = (1-params.epsilon)*psi_ed/(4*pi*r_ed^3/3);  % Number of electrode particles
+
+% Z_bar = xi_ed*Z_ed + xi_el*Z_el;  % see eq (6)
+% Z_bar = xi_ed*Z_ed_ed + xi_el*Z_el_el + 2*xi_ed*Z_ed_el; Circular
+% definition issue
+Z_bar = 6; % see information before eq (22)
+
+Z_ed_el = 0.5*(1+r_ed^2/r_el^2)*Z_bar*(psi_el/r_el)/(psi_ed/r_ed);
+
+params.lambda_TPB_V = l_ed_el*n_ed_V*Z_ed_el;
 
 %% --- Discretization ---
 
@@ -82,7 +133,7 @@ params.nu_el  = [-1, 1, 0, 0, 0]';      % H2 + O^2- -> H2O
 % params.z = 0:params.dz:params.L;
 
 %% Chebyshev
-params.Nz = 200; % Total number of points
+params.Nz = 100; % Total number of points
 %1. Define the polynomial order (N+1 points, where N = Nz - 1)
 N = params.Nz - 1;
 
@@ -93,15 +144,20 @@ k_indices = N:-1:0;
 % 3. Calculate the standard Chebyshev nodes on the interval [-1, 1]
 % x_k = cos(k*pi / N)
 cheb_nodes_11 = cos(k_indices * pi / N);
+ghost = 2*cheb_nodes_11(N+1) - cheb_nodes_11(N);
 
 % 4. Map the nodes from [-1, 1] to the physical domain [0, L]
 % The mapping is z = L * (x + 1) / 2
 params.z = (params.L / 2) * (cheb_nodes_11 + 1);
+params.zg = (params.L / 2) * (ghost + 1);
 
 % 4. Ensure the start and end points are exact
 params.z(1) = 0;
 params.z(end) = params.L;
 
+params.zplot = params.z;
+params.z = params.z(2:end);
+params.Nz=params.Nz-1;
 % --- Calculate the non-uniform step sizes (for reference) ---
 params.dz_vec = diff(params.z);
 
@@ -122,7 +178,8 @@ params.B_g = params.epsilon^3*(params.d_p)^2/(72*params.tau*(1-params.epsilon)^2
 x_inlet = x_inlet / sum(x_inlet);
 params.x_inlet = x_inlet;
 C_tot_inlet = params.p_inlet / (params.R * params.T);
-C_init = repmat(x_inlet * C_tot_inlet, 1, params.Nz);
+params.C_inlet = x_inlet * C_tot_inlet;
+C_init = repmat(params.C_inlet, 1, params.Nz);
 
 %% --- Start of Simulation ---
 fprintf('==================================================\n');
@@ -136,7 +193,6 @@ t_start = 0;
 t_char = params.L^2/min_diffusivity;
 t_end = 5 * t_char;
 tspan = [t_start, t_end];
-
 
 y0 = C_init(:); % Must be a vector
 
@@ -158,6 +214,11 @@ options = odeset( ...
 % --- 4. Call the solver ---
 [t_sol, C_sol_vectors] = ode15s(@(t,y) rhs_sofc(t, y, params), tspan, y0, options);
 toc
+params.Nt = numel(t_sol);
+C_sol_inlet = repmat(params.C_inlet', params.Nt, 1);
+%C_sol_vectors = [C_sol_inlet, C_sol_vectors];
+%params.z = params.zplot;
+%params.Nz=params.Nz+1;
 
 % --- 5. Plot results ---
 
@@ -463,33 +524,84 @@ function R = compute_residual(C_guess, C_n, dt, params)
     R = R_matrix(:);
 end
 
-function [F_of_C, r_WGS, r_SMR] = compute_F(C, params)
+function [F_of_C, r_WGS, r_SMR, eta_act] = compute_F(C, params)
     [Ns, Nz] = size(C);
     z = params.z;
-    J = zeros(Ns, Nz);
+    %J = zeros(Ns, Nz);
 
     % --- Transport Term (Flux Calculation) ---
     % This part remains the same as it correctly models the Dusty-Gas Model
     C_inlet = params.x_inlet * (params.p_inlet / (params.R * params.T));
     %% - INLET BOUNDARY CONDITIONS HAVE TO BE ENFORCED AT EVERY TIME STEP
 
-    C(:,1) = C_inlet;  % Force concentration at fuel channel
-    C(:, end) = -C(:, end-2);
+    %C(:,1) = C_inlet;  % Force concentration at fuel channel
+    %h = [z(end) - z(end-1), z(end) - z(end-2)];
+    %b = 1 / (h(1)^2/h(2) - h(1));
+    %c = -b*h(1)^2/h(2)^2;
+    %a = -b-c;
+    %C(:, end) = C(:,end-1); % 3-point 1st derivative
 
     %% - Continue Calculations
     C_tot = sum(C, 1);
     P = C_tot * params.R * params.T;
+    P_inlet = sum(params.x_inlet,1) * params.R * params.T;
     X = C ./ C_tot;
+    dJdz = zeros(Ns, Nz);
+    
+    % build one-sided stencil coefficients
+    h1 = z(1);
+    h2 = z(2)-z(1);
+    hN1 = z(Nz) - z(Nz-1);
+    %hN2 = hN1;
+    %gRb = 1/(-hN1 + hN1^2/hN2); gRc = (-hN1^2/hN2^2)*gRb; gRa=-gRb-gRc;
+    %gradR = [gRa,gRb,gRc];
+    gLa = 1/(-h1 - h1^2/h2); gLc = (-h1^2/h2^2)*gLa; gLb=-gLa-gLc;
+    gradL = [gLa,gLb,gLc];
+    lLb = 1/(h1^2 - h1*h2); lLc = (-h1/h2)*lLb; lLa=-lLb-lLc;
+    lapL = [lLa,lLb,lLc];
+    %lRb = 1/(hN1^2 - hN1*hN2); lRc = (-hN1/hN2)*lRb; lRa=-lRb-lRc;
+    %lapR = [lRa,lRb,lRc];
+    
+    % build left-hand (z_1) terms
+    X_local = C(1) / C_tot(1);
+    H = build_H_matrix(X_local, params.D_eff_binary, params.D_Kn);
+    D_DGM = H \ eye(Ns);
+    grad_X = gradL(1)*params.x_inlet + gradL(2)*X(:,1) + gradL(3)*X(:,2);
+    grad_P = gradL(1)*P_inlet + gradL(2)*P(1) + gradL(3)*P(2);
+    lap_X = lapL(1)*params.x_inlet + lapL(2)*X(:,1) + lapL(3)*X(:,2);
+    lap_P = lapL(1)*P_inlet + lapL(2)*P(1) + lapL(3)*P(2);
+    dJdz(:,1) = -D_DGM*lap_X - (params.B_g / params.mu) * ...
+        (grad_X*grad_P + params.x_inlet*lap_P);
+
+    % build right-hand (z_N) terms
+    X_local = X(:, Nz);
+    H = build_H_matrix(X_local, params.D_eff_binary, params.D_Kn);
+    D_DGM = H \ eye(Ns);
+    %grad_X = 0;
+    %grad_P = gradR(1)*P(Nz) + gradR(2)*P(Nz-1) + gradR(3)*P(Nz-2);
+    %P inherits neumann BC from X
+    lap_X = 2*(X(:,Nz-1)-X(:,Nz))/hN1^2;
+    lap_P = 2*(P(:,Nz-1)-P(:,Nz))/hN1^2;
+    dJdz(:,Nz) = -D_DGM * lap_X - (params.B_g / params.mu) * X(:,Nz)*lap_P;
 
     for i = 2:Nz-1
         X_local = X(:, i);
         H = build_H_matrix(X_local, params.D_eff_binary, params.D_Kn);
         D_DGM = H \ eye(Ns);
         grad_X = (X(:, i+1) - X(:, i-1)) / ((z(i+1) - z(i-1)));
+        hp = z(i+1) - z(i);
+        hn = z(i) - z(i-1);
+        kp = 2 / (hp*hn + hp^2);
+        kn = hp/hn * kp;
+        k = -kn -kp;
+        lap_X = kp*X(:,i+1) + kn*X(:,i-1) + k*X(:,i);
         % grad_P = (P(:, i+1) - P(:, i-1)) / ((z(i+1) - z(i-1))); % scalar
         grad_P = (P(i+1) - P(i-1)) / (z(i+1) - z(i-1));
-        kn_term = D_DGM * (X_local ./ params.D_Kn);
-        J(:,i) = -D_DGM * grad_X - (params.B_g / params.mu) * kn_term * grad_P;
+        lap_P = kp*P(i+1) + kn*P(i-1) + k*P(i);
+        %kn_term = D_DGM * (X_local ./ params.D_Kn);
+        dJdz(:,i) = -D_DGM * lap_X - (params.B_g / params.mu) * ...
+            (grad_X*grad_P + X(:,i)*lap_P);
+        %J(:,i) = -D_DGM * grad_X - (params.B_g / params.mu) * kn_term * grad_P;
     end
     
     
@@ -498,10 +610,9 @@ function [F_of_C, r_WGS, r_SMR] = compute_F(C, params)
     % --- Transport Term (Flux Divergence) ---
     % This part also remains the same
 
-    dJdz = zeros(Ns, Nz);
-    for i = 2:Nz-1
-        dJdz(:,i) = (J(:, i+1) - J(:, i-1)) / ((z(i+1) - z(i-1)));
-    end
+    %for i = 2:Nz-1
+    %    dJdz(:,i) = (J(:, i+1) - J(:, i-1)) / ((z(i+1) - z(i-1)));
+    %end
 
     %% - OUTLET BOUNDARY CONDITIONS HAVE TO BE ENFORCED AT EVERY TIME STEP
     %dJdz(:, Nz) = -J(:, Nz-1)/(z(i)-z(i-1));
@@ -571,15 +682,26 @@ function [F_of_C, r_WGS, r_SMR] = compute_F(C, params)
     r_WGS = k_f_WGS .* p_CO .^ gamma_CO .* p_H2O .^ delta_H2O .* p_CO2 .^ chi_CO2 .* driving_WGS .* params.length_char;
 
     driving_SMR = 1 - psi_eq_SMR;
-
+    
     r_SMR = k_f_SMR .* p_CH4 .^ alpha_CH4 .* p_H2O .^ beta_H2O .* driving_SMR .* params.length_char;
-
+    
+    %sprintf("ksWGS = %d, kfSMR=%d",k_f_WGS,k_f_SMR)
+    %sprintf("driving WGS = %d, SMR = %d",driving_WGS, driving_SMR)
     S_het = params.a_V * (params.nu_WGS * r_WGS + params.nu_SMR * r_SMR); % mol/m^3-s
 
     % % 2. Electrochemical Source Term (S_el)
+    beta = params.beta;
+    n_t = params.n_t;
+    i_0 = params.i_0;
+
+    [phi_el, phi_ion] = compute_phi(params);
+    lambda_TPB_V = params.lambda_TPB_V;
+    eta_act = phi_el - phi_ion;
+    S_el = params.nu_el * i_0 * lambda_TPB_V/(4*params.F) * ( exp((beta * n_t * params.F * eta_act)/(params.R * params.T)) ...
+        - exp(((1-beta) * n_t * params.F * eta_act)/(params.R * params.T)) );
     
     % --- COMBINE TERMS to get dC/dt ---
-    F_of_C = -dJdz + S_het ;%+ S_el;
+    F_of_C = -dJdz + S_het + S_el;
 end
 
 function H = build_H_matrix(x, D_binary, D_Kn)
@@ -590,6 +712,112 @@ function H = build_H_matrix(x, D_binary, D_Kn)
         H(k, k) = (1 / D_Kn(k)) + sum_term;
         for l = 1:Ns, if k ~= l, H(k, l) = -x(k) / D_binary(k, l); end, end
     end
+end
+
+function [phi_el, phi_ion] = compute_phi(params)
+    % Insert two coupled Ohm's Law-BV PDE
+    % The idea is to implement Newton's method to tackle its nonlinear
+    % nature
+    tol = 1e-10;
+    z = params.z;
+    Nz = params.Nz;
+    i_curr = params.i;
+    sigma_el_eff = params.sigma_el_eff;
+    sigma_ion_eff = params.sigma_ion_eff;
+
+    U = zeros(1, 2*Nz);
+    F = zeros(size(U));
+    %% Handle BCs %%
+    E_N = 1; % [V] for instance
+    h_1 = z(2) - z(1);
+    hN = z(end)-z(end-1);
+    right_bc_curr = -2 * i_curr / (hN); % current supplied externally
+    lambda_TPB_V = params.lambda_TPB_V;
+    beta = params.beta;
+    n_t = params.n_t;
+    i_0 = params.i_0;
+    alpha_BV = beta*n_t*params.F/(params.R*params.T);
+    gamma_BV = (1-beta)*n_t*params.F/(params.R*params.T);
+
+    % Left BC stencil coefficients
+    p = 2/h_1^2;
+    q = p;
+
+    % Right BC stencil coefficients
+    j = 2/hN^2;
+    k = j;
+
+    r = p;
+    s = q;
+
+    % Initialize Jacobian diagonals
+    d_p2 = zeros(2*Nz,1);
+    d_p1 = zeros(2*Nz,1);
+    d_0 = zeros(2*Nz,1);
+    d_m1 = zeros(2*Nz,1);
+    d_m2 = zeros(2*Nz,1);
+
+    delta_U = ones(1, 2*Nz);
+    while norm(delta_U)/norm(U) < tol
+        % Enforce left BC
+        F(1) = U(1) - E_N;
+        F(2) = sigma_ion_eff * (p*U(2) + q*U(4));
+        % Enforce right BC
+        F(end-2) = sigma_el_eff * (j*U(end-3) + k*U(end-1));
+        F(end-1) = sigma_ion_eff * (r*U(end-2) + s*U(end)) - right_bc_curr;
+
+    %% Internal nodes %%
+        for i = 2:Nz-1
+            h_p1 = z(i+1)-z(i);
+            h_m1 = z(i)-z(i-1);
+            c = 2/(h_p1 * (h_p1+h_m1) );
+            a = h_p1 / h_m1 * c;
+            b = -a-c;
+
+            k_el = 2*i - 1;
+            k_ion = 2*i;
+            col_el_im1 = 2*(i-1)-1;
+            col_ion_im1 = 2*(i-1);
+            col_el_i = 2*i - 1;
+            col_ion_i = 2*i;
+            col_el_ip1 = 2*(i+1) - 1;
+            col_ion_ip1 = 2*(i+1);
+
+            delta_phi = U(col_el_i) - U(col_ion_i);
+            BVterm = exp(alpha_BV * delta_phi) - exp(gamma_BV * delta_phi);
+            S = -i_0 * lambda_TPB_V * BVterm;
+
+            F(k_el) = sigma_el_eff * (a*U(col_el_im1) + b*U(col_el_i) + c*U(col_el_ip1) - S);
+            F(k_ion) = -sigma_ion_eff * (a*U(col_ion_im1) + b*U(col_ion_i) + c*U(col_ion_ip1) - S);
+
+            %% Jacobian hon hon hon %%
+            S_prime_ion = i_0 * lambda_TPB_V * (alpha_BV * exp(alpha_BV * delta_phi) + gamma_BV * exp(gamma_BV * delta_phi)  );
+            S_prime_el = -S_prime_ion;
+
+            d_m2(k_el) = d_m2(k_el) + sigma_el_eff * a;
+            d_m2(k_ion) = d_m2(k_ion) - sigma_ion_eff * a;
+            d_m1(k_ion) = d_m1(k_ion) - S_prime_ion;
+            d_0(k_el) = d_0(k_el) + sigma_el_eff * b + S_prime_el;
+            d_0(k_ion) = d_0(k_ion) - sigma_ion_eff * b + S_prime_ion;
+            d_p1(k_el) = d_p1(k_el) - S_prime_el;
+            d_p2(k_el) = d_p2(k_el) + sigma_el_eff * c;
+            d_p2(k_ion) = d_p2(k_ion) - sigma_ion_eff * c;
+
+            J = spdiags([d_m2 d_m1 d_0 d_p1 d_p2], [-2, -1, 0, 1, 2], 2*Nz, 2*Nz);
+
+            delta_U = J\-F;
+
+            U_new = U + delta_U;
+
+            U = U_new;
+
+        end
+        
+
+    end
+    % Indexing
+    phi_el = U(1:2:end);
+    phi_ion = U(2:2:end);
 end
 
 % ODE15S Implementation
@@ -604,7 +832,7 @@ function F = rhs_sofc(t, y, params)
 
     % 2. Call your physics function to get the time derivative
     % We only need the first output (F_of_C) from your compute_F function.
-    [F_matrix, r_WGS, r_SMR] = compute_F(C, params);
+    [F_matrix, r_WGS, r_SMR, eta_act] = compute_F(C, params);
     
     % 3. Reshape the resulting matrix back into a column vector for ode15s
     F = F_matrix(:);

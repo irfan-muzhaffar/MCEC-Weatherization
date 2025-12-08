@@ -133,7 +133,7 @@ params.lambda_TPB_V = l_ed_el*n_ed_V*Z_ed_el;
 % params.z = 0:params.dz:params.L;
 
 %% Chebyshev
-params.Nz = 100; % Total number of points
+params.Nz = 20; % Total number of points
 %1. Define the polynomial order (N+1 points, where N = Nz - 1)
 N = params.Nz - 1;
 
@@ -730,6 +730,7 @@ function [phi_el, phi_ion] = compute_phi(params)
     %% Handle BCs %%
     E_N = 1.3; % [V] for instance
     h_1 = z(2) - z(1);
+    h_2 = z(3) - z(2);
     hN = z(end)-z(end-1);
     right_bc_curr = -2 * i_curr / (hN); % current supplied externally
     lambda_TPB_V = params.lambda_TPB_V;
@@ -750,6 +751,10 @@ function [phi_el, phi_ion] = compute_phi(params)
     r = p;
     s = q;
 
+    g = 2/(h_1^2*(h_2^2-h_2));
+    f = -h_2*g;
+    e = -f-g;
+
     % Initialize Jacobian diagonals
     d_p2 = zeros(2*Nz,1);
     d_p1 = zeros(2*Nz,1);
@@ -757,8 +762,8 @@ function [phi_el, phi_ion] = compute_phi(params)
     d_m1 = zeros(2*Nz,1);
     d_m2 = zeros(2*Nz,1);
 
-    delta_U = ones(1, 2*Nz);
-    while norm(delta_U)/norm(U) < tol
+    tol_curr = 1;
+    while tol_curr > tol
         % Enforce left BC
         F(1) = U(1) - E_N;
         F(2) = sigma_ion_eff * (p*U(2) + q*U(4));
@@ -773,6 +778,8 @@ function [phi_el, phi_ion] = compute_phi(params)
             c = 2/(h_p1 * (h_p1+h_m1) );
             a = h_p1 / h_m1 * c;
             b = -a-c;
+
+
 
             k_el = 2*i - 1;
             k_ion = 2*i;
@@ -791,25 +798,41 @@ function [phi_el, phi_ion] = compute_phi(params)
             F(k_ion) = -sigma_ion_eff * (a*U(col_ion_im1) + b*U(col_ion_i) + c*U(col_ion_ip1) - S);
 
             %% Jacobian hon hon hon %%
-            S_prime_ion = i_0 * lambda_TPB_V * (alpha_BV * exp(alpha_BV * delta_phi) + gamma_BV * exp(gamma_BV * delta_phi)  );
-            S_prime_el = -S_prime_ion;
+            S_prime = i_0 * lambda_TPB_V * (alpha_BV * exp(alpha_BV * delta_phi) + gamma_BV * exp(gamma_BV * delta_phi)  );
 
             d_m2(k_el) = d_m2(k_el) + sigma_el_eff * a;
             d_m2(k_ion) = d_m2(k_ion) - sigma_ion_eff * a;
-            d_m1(k_ion) = d_m1(k_ion) - S_prime_ion;
-            d_0(k_el) = d_0(k_el) + sigma_el_eff * b + S_prime_el;
-            d_0(k_ion) = d_0(k_ion) - sigma_ion_eff * b + S_prime_ion;
-            d_p1(k_el) = d_p1(k_el) - S_prime_el;
+            d_m1(k_ion) = d_m1(k_ion) - S_prime;
+            d_0(k_el) = d_0(k_el) + sigma_el_eff * b - S_prime;
+            d_0(k_ion) = d_0(k_ion) - sigma_ion_eff * b + S_prime;
+            d_p1(k_el) = d_p1(k_el) + S_prime;
             d_p2(k_el) = d_p2(k_el) + sigma_el_eff * c;
             d_p2(k_ion) = d_p2(k_ion) - sigma_ion_eff * c;
 
             J = spdiags([d_m2 d_m1 d_0 d_p1 d_p2], [-2, -1, 0, 1, 2], 2*Nz, 2*Nz);
 
-            delta_U = J\-F;
+            % Enforce BC at Jacobian
+            %J(1,:) = 0;
+            J(1, 1) = sigma_el_eff * e;
+            %J(1, 2) = -S_prime;
+            J(1, 3) = sigma_el_eff * f;
+            J(1, 5) = sigma_el_eff * g;
+
+            J(2, 2) = -sigma_ion_eff * p;
+            J(2, 3) = -sigma_ion_eff * q;
+
+            J(end-1,end-3) = sigma_el_eff * j;
+            J(end,end-2) = -sigma_ion_eff * r;
+            J(end-1,end-1) = sigma_el_eff * k - S_prime;
+            J(end,end) = -sigma_ion_eff * s + S_prime;
+            
+            F = F(:);
+            delta_U = J\(-F);
 
             U_new = U + delta_U;
 
             U = U_new;
+            tol_curr = norm(delta_U)/norm(U);
 
         end
         

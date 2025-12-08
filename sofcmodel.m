@@ -728,7 +728,7 @@ function [phi_el, phi_ion] = compute_phi(params)
     U = zeros(1, 2*Nz);
     F = zeros(size(U));
     %% Handle BCs %%
-    E_N = 1; % [V] for instance
+    E_N = 1.3; % [V] for instance
     h_1 = z(2) - z(1);
     hN = z(end)-z(end-1);
     right_bc_curr = -2 * i_curr / (hN); % current supplied externally
@@ -878,7 +878,7 @@ function plot_transient(X_mat, t_vec, params, title_str)
 end
 
 C_final = reshape(C_sol_vectors(end,:), [params.Ns, params.Nz]);
-[~, r_WGS_final, r_SMR_final] = compute_F(C_final, params);
+[~, eta_act, r_WGS_final, r_SMR_final] = compute_F(C_final, params);
 
 z_microns = params.z * 1e6;
 
